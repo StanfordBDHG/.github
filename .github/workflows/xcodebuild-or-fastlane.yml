@@ -375,6 +375,30 @@ jobs:
               ${{ inputs.spm-disable-prebuilts && '-IDEPackageEnablePrebuilts=NO' || '' }} \
             | xcbeautify \
             || true
+      - name: Resolve simulator destination
+        if: ${{ inputs.scheme != '' }}
+        env:
+          DESTINATION: ${{ inputs.destination }}
+        run: |
+            # Runners can end up with several simulators that share a name and OS version, which makes a
+            # `name=` destination ambiguous for xcodebuild. In that case, pick one of them by its UDID.
+            if [[ "$DESTINATION" == *"Simulator"* && "$DESTINATION" == *"name="* && "$DESTINATION" != *"id="* \
+                && ( "$DESTINATION" != *"OS="* || "$DESTINATION" == *"OS=latest"* ) ]]; then
+                NAME="${DESTINATION#*name=}"
+                NAME="${NAME%%,*}"
+                # UDIDs of the matching simulators on the newest runtime that has one, which is the runtime xcodebuild picks.
+                UDIDS=$(xcrun simctl list devices available --json \
+                    | jq -r --arg name "$NAME" '[.devices | to_entries[]
+                        | {version: (.key | [scan("[0-9]+") | tonumber]), udids: [.value[] | select(.name == $name) | .udid]}
+                        | select(.udids | length > 0)] | sort_by(.version) | last | .udids // [] | .[]')
+                if [ "$(echo "$UDIDS" | grep -c .)" -gt 1 ]; then
+                    UDID=$(echo "$UDIDS" | head -n 1)
+                    echo "::warning::Multiple simulators are named \"$NAME\"; using $UDID."
+                    DESTINATION="${DESTINATION%%,*},id=$UDID"
+                fi
+            fi
+            echo "Using destination: $DESTINATION"
+            echo "XCODEBUILD_DESTINATION=$DESTINATION" >> "$GITHUB_ENV"
       - name: Build and test (xcodebuild)
         if: ${{ inputs.scheme != '' }}
         run: |
@@ -414,7 +438,7 @@ jobs:
               xcodebuild "$XCODECOMMAND"
               -scheme "${{ inputs.scheme }}"
               -configuration "${{ inputs.buildConfig }}"
-              -destination "${{ inputs.destination }}"
+              -destination "$XCODEBUILD_DESTINATION"
               "${TESTPLAN[@]}"
               "${CODECOVERAGEFLAG[@]}"
               -derivedDataPath ".derivedData"
