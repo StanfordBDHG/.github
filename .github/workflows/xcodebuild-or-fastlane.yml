@@ -58,6 +58,15 @@ on:
         required: false
         type: string
         default: 'platform=iOS Simulator,name=iPhone 17 Pro'
+      dedicatedSimulator:
+        description: |
+          Run the tests on a new simulator that is created for this job and deleted afterwards, instead of the shared simulator named in `destination`.
+          Applies to xcodebuild tests on iOS, watchOS, tvOS, and visionOS simulator destinations that select a device by `name`.
+          The new simulator uses the same device type and the same OS version that xcodebuild would select for `destination`.
+          This keeps simulator state, such as HealthKit data, from leaking between jobs, and keeps concurrent jobs on the same machine from sharing a simulator.
+        required: false
+        type: boolean
+        default: true
       setupSimulators:
         description: |
           Flag indicating if all iOS simulators matching the `destination` input shoud be setup.
@@ -357,6 +366,73 @@ jobs:
         if: ${{ inputs.scheme != '' }}
         run: |
           xcrun xcodebuild -scheme ${{ inputs.scheme }} -showdestinations
+      - name: Create a dedicated simulator
+        id: dedicated_simulator
+        if: ${{ inputs.scheme != '' && inputs.test && inputs.dedicatedSimulator && contains(inputs.destination, 'Simulator') && contains(inputs.destination, 'name=') }}
+        env:
+          DESTINATION: ${{ inputs.destination }}
+          SIMULATOR_NAME: CI ${{ github.run_id }}-${{ github.run_attempt }} ${{ inputs.job_name }}
+        run: |
+          # Resolve the destination the way xcodebuild does: the device type from `name`, and the OS from `OS`,
+          # or the newest installed runtime that the selected Xcode's simulator SDK supports if `OS` is omitted.
+          RESOLVED=$(python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          fields = dict(
+              part.split("=", 1)
+              for part in os.environ["DESTINATION"].split(",")
+              if "=" in part
+          )
+          platform = fields["platform"].strip()
+          name = fields["name"].strip()
+          requested_os = fields.get("OS", "latest").strip()
+
+          sdks = {
+              "iOS Simulator": ("iOS", "iphonesimulator"),
+              "watchOS Simulator": ("watchOS", "watchsimulator"),
+              "tvOS Simulator": ("tvOS", "appletvsimulator"),
+              "visionOS Simulator": ("xrOS", "xrsimulator"),
+          }
+          if platform not in sdks:
+              sys.exit(f"Unsupported simulator platform: {platform}")
+          runtime_platform, sdk = sdks[platform]
+
+          def version(string):
+              return tuple(int(part) for part in string.split("."))
+
+          if requested_os == "latest":
+              sdk_version = subprocess.check_output(
+                  ["xcrun", "--sdk", sdk, "--show-sdk-version"], text=True
+              ).strip()
+              accepts = lambda runtime: version(runtime["version"])[:2] <= version(sdk_version)[:2]
+          else:
+              accepts = lambda runtime: version(runtime["version"])[:len(version(requested_os))] == version(requested_os)
+
+          runtimes = json.loads(
+              subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "--json"])
+          )["runtimes"]
+          candidates = sorted(
+              (
+                  runtime for runtime in runtimes
+                  if runtime.get("isAvailable") and runtime.get("platform") == runtime_platform and accepts(runtime)
+              ),
+              key=lambda runtime: version(runtime["version"]),
+              reverse=True,
+          )
+          for runtime in candidates:
+              for device_type in runtime.get("supportedDeviceTypes", []):
+                  if device_type["name"] == name:
+                      print(device_type["identifier"], runtime["identifier"], platform.replace(" ", "_"))
+                      sys.exit(0)
+          sys.exit(f"No installed {runtime_platform} runtime matching OS={requested_os} supports a '{name}' simulator.")
+          PY
+          )
+          read -r DEVICE_TYPE RUNTIME PLATFORM <<< "$RESOLVED"
+
+          UDID=$(xcrun simctl create "$SIMULATOR_NAME" "$DEVICE_TYPE" "$RUNTIME")
+          echo "Created simulator '$SIMULATOR_NAME' ($UDID): $DEVICE_TYPE on $RUNTIME"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "destination=platform=${PLATFORM//_/ },id=$UDID" >> "$GITHUB_OUTPUT"
       - name: Run custom command
         if: ${{ inputs.customcommand != '' }}
         run: ${{ inputs.customcommand }}
@@ -378,7 +454,7 @@ jobs:
       - name: Resolve simulator destination
         if: ${{ inputs.scheme != '' }}
         env:
-          DESTINATION: ${{ inputs.destination }}
+          DESTINATION: ${{ steps.dedicated_simulator.outputs.destination || inputs.destination }}
         run: |
             # Runners can end up with several simulators that share a name and OS version, which makes a
             # `name=` destination ambiguous for xcodebuild. In that case, pick one of them by its UDID.
@@ -510,6 +586,11 @@ jobs:
         with:
           name: ${{ inputs.artifactname }}
           path: ${{ inputs.path }}/${{ inputs.artifactname }}
+      - name: Delete the dedicated simulator
+        if: ${{ always() && steps.dedicated_simulator.outputs.udid != '' }}
+        run: |
+          xcrun simctl shutdown "${{ steps.dedicated_simulator.outputs.udid }}" 2>/dev/null || true
+          xcrun simctl delete "${{ steps.dedicated_simulator.outputs.udid }}"
       - name: Clean up keychain and provisioning profile
         if: ${{ (inputs.setupsigning && runner.environment != 'github-hosted') || failure() }}
         run: |
