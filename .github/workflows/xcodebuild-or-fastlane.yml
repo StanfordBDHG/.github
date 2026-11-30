@@ -58,6 +58,13 @@ on:
         required: false
         type: string
         default: 'platform=iOS Simulator,name=iPhone 17 Pro'
+      timeoutMinutes:
+        description: |
+          The maximum number of minutes the job may run before GitHub cancels it.
+          Keeps a hung xcodebuild or simulator from occupying a self-hosted runner until GitHub's 6-hour job limit.
+        required: false
+        type: number
+        default: 120
       dedicatedSimulator:
         description: |
           Run the tests on a new simulator that is created for this job and deleted afterwards, instead of the shared simulator named in `destination`.
@@ -252,6 +259,7 @@ jobs:
   build_and_test:
     name: ${{ inputs.job_name }}
     runs-on: ${{ fromJson(inputs.runsonlabels) }}
+    timeout-minutes: ${{ inputs.timeoutMinutes }}
     defaults:
       run:
         working-directory: ${{ inputs.path }}
