@@ -376,6 +376,7 @@ jobs:
           xcrun xcodebuild -scheme ${{ inputs.scheme }} -showdestinations
       - name: Create a dedicated simulator
         id: dedicated_simulator
+        timeout-minutes: 20
         if: ${{ inputs.scheme != '' && inputs.test && inputs.dedicatedSimulator && contains(inputs.destination, 'Simulator') && contains(inputs.destination, 'name=') }}
         env:
           DESTINATION: ${{ inputs.destination }}
@@ -441,6 +442,10 @@ jobs:
           echo "Created simulator '$SIMULATOR_NAME' ($UDID): $DEVICE_TYPE on $RUNTIME"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "destination=platform=${PLATFORM//_/ },id=$UDID" >> "$GITHUB_OUTPUT"
+
+          # Boot the new simulator and wait until it has finished booting, instead of leaving its first boot to xcodebuild:
+          # with a never-booted visionOS simulator, xcodebuild occasionally hung for hours before building.
+          xcrun simctl bootstatus "$UDID" -b
       - name: Run custom command
         if: ${{ inputs.customcommand != '' }}
         run: ${{ inputs.customcommand }}
