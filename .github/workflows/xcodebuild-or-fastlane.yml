@@ -58,6 +58,13 @@ on:
         required: false
         type: string
         default: 'platform=iOS Simulator,name=iPhone 17 Pro'
+      timeoutMinutes:
+        description: |
+          The maximum number of minutes the job may run before GitHub cancels it.
+          Keeps a hung xcodebuild or simulator from occupying a self-hosted runner until GitHub's 6-hour job limit.
+        required: false
+        type: number
+        default: 120
       dedicatedSimulator:
         description: |
           Run the tests on a new simulator that is created for this job and deleted afterwards, instead of the shared simulator named in `destination`.
@@ -252,6 +259,7 @@ jobs:
   build_and_test:
     name: ${{ inputs.job_name }}
     runs-on: ${{ fromJson(inputs.runsonlabels) }}
+    timeout-minutes: ${{ inputs.timeoutMinutes }}
     defaults:
       run:
         working-directory: ${{ inputs.path }}
@@ -368,6 +376,7 @@ jobs:
           xcrun xcodebuild -scheme ${{ inputs.scheme }} -showdestinations
       - name: Create a dedicated simulator
         id: dedicated_simulator
+        timeout-minutes: 20
         if: ${{ inputs.scheme != '' && inputs.test && inputs.dedicatedSimulator && contains(inputs.destination, 'Simulator') && contains(inputs.destination, 'name=') }}
         env:
           DESTINATION: ${{ inputs.destination }}
@@ -433,6 +442,10 @@ jobs:
           echo "Created simulator '$SIMULATOR_NAME' ($UDID): $DEVICE_TYPE on $RUNTIME"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "destination=platform=${PLATFORM//_/ },id=$UDID" >> "$GITHUB_OUTPUT"
+
+          # Boot the new simulator and wait until it has finished booting, instead of leaving its first boot to xcodebuild:
+          # with a never-booted visionOS simulator, xcodebuild occasionally hung for hours before building.
+          xcrun simctl bootstatus "$UDID" -b
       - name: Run custom command
         if: ${{ inputs.customcommand != '' }}
         run: ${{ inputs.customcommand }}
